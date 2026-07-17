@@ -1,0 +1,612 @@
+service: shopsphere-backend
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  environment:
+    ENVIRONMENT: ${self:provider.stage}
+    USERS_TABLE: ${self:service}-users-${self:provider.stage}
+    PRODUCTS_TABLE: ${self:service}-products-${self:provider.stage}
+    CATEGORIES_TABLE: ${self:service}-categories-${self:provider.stage}
+    ORDERS_TABLE: ${self:service}-orders-${self:provider.stage}
+    ORDER_ITEMS_TABLE: ${self:service}-order-items-${self:provider.stage}
+    WISHLIST_TABLE: ${self:service}-wishlist-${self:provider.stage}
+    CART_TABLE: ${self:service}-cart-${self:provider.stage}
+    REVIEWS_TABLE: ${self:service}-reviews-${self:provider.stage}
+    COUPONS_TABLE: ${self:service}-coupons-${self:provider.stage}
+    INVENTORY_TABLE: ${self:service}-inventory-${self:provider.stage}
+    NOTIFICATIONS_TABLE: ${self:service}-notifications-${self:provider.stage}
+    
+    PRODUCT_IMAGES_BUCKET: ${self:service}-product-images-${self:provider.stage}
+    PROFILE_IMAGES_BUCKET: ${self:service}-profile-images-${self:provider.stage}
+    INVOICES_BUCKET: ${self:service}-invoices-${self:provider.stage}
+    
+    EVENT_BUS_NAME: ${self:service}-event-bus-${self:provider.stage}
+
+  iam:
+    role:
+      statements:
+        # DynamoDB access
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:Query
+            - dynamodb:Scan
+            - dynamodb:BatchWriteItem
+          Resource:
+            - Fn::GetAtt: [UsersTable, Arn]
+            - Fn::GetAtt: [ProductsTable, Arn]
+            - Fn::Join: ["/", [Fn::GetAtt: [ProductsTable, Arn], "index/*"]]
+            - Fn::GetAtt: [CategoriesTable, Arn]
+            - Fn::GetAtt: [OrdersTable, Arn]
+            - Fn::Join: ["/", [Fn::GetAtt: [OrdersTable, Arn], "index/*"]]
+            - Fn::GetAtt: [OrderItemsTable, Arn]
+            - Fn::Join: ["/", [Fn::GetAtt: [OrderItemsTable, Arn], "index/*"]]
+            - Fn::GetAtt: [WishlistTable, Arn]
+            - Fn::GetAtt: [CartTable, Arn]
+            - Fn::GetAtt: [ReviewsTable, Arn]
+            - Fn::Join: ["/", [Fn::GetAtt: [ReviewsTable, Arn], "index/*"]]
+            - Fn::GetAtt: [CouponsTable, Arn]
+            - Fn::GetAtt: [InventoryTable, Arn]
+            - Fn::GetAtt: [NotificationsTable, Arn]
+            - Fn::Join: ["/", [Fn::GetAtt: [NotificationsTable, Arn], "index/*"]]
+        
+        # S3 access
+        - Effect: Allow
+          Action:
+            - s3:GetObject
+            - s3:PutObject
+            - s3:DeleteObject
+          Resource:
+            - Fn::Join: ["", [Fn::GetAtt: [ProductImagesBucket, Arn], "/*"]]
+            - Fn::Join: ["", [Fn::GetAtt: [ProfileImagesBucket, Arn], "/*"]]
+            - Fn::Join: ["", [Fn::GetAtt: [InvoicesBucket, Arn], "/*"]]
+            
+        # EventBridge access
+        - Effect: Allow
+          Action:
+            - events:PutEvents
+          Resource:
+            - Fn::GetAtt: [EventBus, Arn]
+            
+        # SQS access
+        - Effect: Allow
+          Action:
+            - sqs:ReceiveMessage
+            - sqs:DeleteMessage
+            - sqs:GetQueueAttributes
+          Resource:
+            - Fn::GetAtt: [InventoryQueue, Arn]
+
+# Custom packing behavior
+package:
+  individually: true
+  patterns:
+    - "!**"
+    - "dist/**"
+
+functions:
+  # Cognito confirmation handler
+  postConfirmation:
+    handler: dist/handlers/auth/post-confirmation.handler
+    events:
+      - cognitoUserPool:
+          pool: ShopSphereUserPool
+          trigger: PostConfirmation
+          existing: true
+
+  # Products API handler
+  products:
+    handler: dist/handlers/products/index.handler
+    events:
+      - http:
+          path: products
+          method: get
+          cors: true
+      - http:
+          path: products/{id}
+          method: get
+          cors: true
+      - http:
+          path: products
+          method: post
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+      - http:
+          path: products/{id}
+          method: delete
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Categories API handler
+  categories:
+    handler: dist/handlers/categories/index.handler
+    events:
+      - http:
+          path: categories
+          method: get
+          cors: true
+      - http:
+          path: categories
+          method: post
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Cart API handler
+  cart:
+    handler: dist/handlers/cart/index.handler
+    events:
+      - http:
+          path: cart
+          method: any
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Wishlist API handler
+  wishlist:
+    handler: dist/handlers/wishlist/index.handler
+    events:
+      - http:
+          path: wishlist
+          method: any
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Checkout API handler
+  checkout:
+    handler: dist/handlers/checkout/index.handler
+    events:
+      - http:
+          path: checkout
+          method: post
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Orders API handler
+  orders:
+    handler: dist/handlers/orders/index.handler
+    events:
+      - http:
+          path: orders
+          method: get
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+      - http:
+          path: orders/{id}
+          method: get
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Payments API handler
+  payments:
+    handler: dist/handlers/payments/index.handler
+    events:
+      - http:
+          path: checkout/payment
+          method: post
+          cors: true
+
+  # Coupons API handler
+  coupons:
+    handler: dist/handlers/coupons/index.handler
+    events:
+      - http:
+          path: coupons
+          method: get
+          cors: true
+      - http:
+          path: coupons
+          method: post
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Reviews API handler
+  reviews:
+    handler: dist/handlers/reviews/index.handler
+    events:
+      - http:
+          path: reviews
+          method: any
+          cors: true
+
+  # Notifications API handler
+  notifications:
+    handler: dist/handlers/notifications/index.handler
+    events:
+      - http:
+          path: notifications
+          method: get
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+      - http:
+          path: notifications/{id}
+          method: put
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Analytics API handler
+  analytics:
+    handler: dist/handlers/analytics/index.handler
+    events:
+      - http:
+          path: admin/analytics
+          method: get
+          cors: true
+          authorizer:
+            name: CognitoAuthorizer
+            arn:
+              Fn::GetAtt: [CognitoUserPool, Arn]
+
+  # Async Inventory Queue Processor
+  inventoryWorker:
+    handler: dist/handlers/inventory/index.handler
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [InventoryQueue, Arn]
+          batchSize: 10
+
+resources:
+  Resources:
+    # Cognito User Pool (Serverless Framework maps CognitoUserPool based on name references)
+    CognitoUserPool:
+      Type: AWS::Cognito::UserPool
+      Properties:
+        UserPoolName: ${self:service}-user-pool-${self:provider.stage}
+        UsernameAttributes:
+          - email
+        AutoVerifiedAttributes:
+          - email
+        Schema:
+          - Name: role
+            AttributeDataType: String
+            Mutable: true
+            Required: false
+            StringAttributeConstraints:
+              MinLength: "1"
+              MaxLength: "20"
+        VerificationMessageTemplate:
+          DefaultEmailOption: CONFIRM_WITH_CODE
+          EmailMessage: "Your verification code is {####} for ShopSphere Cloud."
+          EmailSubject: "ShopSphere Cloud Email Verification"
+
+    CognitoUserPoolClient:
+      Type: AWS::Cognito::UserPoolClient
+      Properties:
+        ClientName: ${self:service}-client-${self:provider.stage}
+        UserPoolId:
+          Ref: CognitoUserPool
+        ExplicitAuthFlows:
+          - ALLOW_USER_PASSWORD_AUTH
+          - ALLOW_REFRESH_TOKEN_AUTH
+          - ALLOW_USER_SRP_AUTH
+        GenerateSecret: false
+        PreventUserExistenceErrors: ENABLED
+
+    # DynamoDB Tables
+    UsersTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.USERS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+
+    ProductsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.PRODUCTS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: productId
+            AttributeType: S
+          - AttributeName: categoryId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: productId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: CategoryIndex
+            KeySchema:
+              - AttributeName: categoryId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    CategoriesTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.CATEGORIES_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: categoryId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: categoryId
+            KeyType: HASH
+
+    OrdersTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.ORDERS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: orderId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: orderId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    OrderItemsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.ORDER_ITEMS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: orderItemId
+            AttributeType: S
+          - AttributeName: orderId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: orderItemId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: OrderIndex
+            KeySchema:
+              - AttributeName: orderId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    WishlistTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.WISHLIST_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+          - AttributeName: productId
+            KeyType: RANGE
+
+    CartTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.CART_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+          - AttributeName: productId
+            KeyType: RANGE
+
+    ReviewsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.REVIEWS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: reviewId
+            AttributeType: S
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: reviewId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: ProductIndex
+            KeySchema:
+              - AttributeName: productId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    CouponsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.COUPONS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: code
+            AttributeType: S
+        KeySchema:
+          - AttributeName: code
+            KeyType: HASH
+
+    InventoryTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.INVENTORY_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: productId
+            KeyType: HASH
+
+    NotificationsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.NOTIFICATIONS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: notificationId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: notificationId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    # S3 Buckets
+    ProductImagesBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:provider.environment.PRODUCT_IMAGES_BUCKET}
+        PublicAccessBlockConfiguration:
+          BlockPublicAcls: false
+          BlockPublicPolicy: false
+          IgnorePublicAcls: false
+          RestrictPublicBuckets: false
+
+    ProfileImagesBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:provider.environment.PROFILE_IMAGES_BUCKET}
+        PublicAccessBlockConfiguration:
+          BlockPublicAcls: false
+          BlockPublicPolicy: false
+          IgnorePublicAcls: false
+          RestrictPublicBuckets: false
+
+    InvoicesBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:provider.environment.INVOICES_BUCKET}
+
+    # Custom EventBus
+    EventBus:
+      Type: AWS::Events::EventBus
+      Properties:
+        Name: ${self:provider.environment.EVENT_BUS_NAME}
+
+    # SNS Topics
+    UserRegisteredTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:service}-user-registered-${self:provider.stage}
+
+    OrderPlacedTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:service}-order-placed-${self:provider.stage}
+
+    # SQS Queues & DLQs
+    InventoryDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-inventory-dlq-${self:provider.stage}
+
+    InventoryQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-inventory-queue-${self:provider.stage}
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [InventoryDLQ, Arn]
+          maxReceiveCount: 3
+
+    # EventBridge Routing Rules
+    OrderPlacedRule:
+      Type: AWS::Events::Rule
+      Properties:
+        Name: ${self:service}-order-placed-rule-${self:provider.stage}
+        EventBusName:
+          Ref: EventBus
+        EventPattern:
+          source:
+            - com.shopsphere.orders
+          detail-type:
+            - OrderCreated
+        Targets:
+          - Arn:
+              Fn::GetAtt: [InventoryQueue, Arn]
+            Id: InventoryQueueTarget
+
+    # SQS Queue Policies
+    InventoryQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - Ref: InventoryQueue
+        PolicyDocument:
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: events.amazonaws.com
+              Action: sqs:SendMessage
+              Resource:
+                Fn::GetAtt: [InventoryQueue, Arn]
+              Condition:
+                ArnEquals:
+                  aws:SourceArn:
+                    Fn::GetAtt: [OrderPlacedRule, Arn]
+
+  Outputs:
+    CognitoUserPoolId:
+      Value:
+        Ref: CognitoUserPool
+    CognitoUserPoolClientId:
+      Value:
+        Ref: CognitoUserPoolClient
